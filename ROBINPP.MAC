@@ -65,6 +65,7 @@ PMAIN:	CALL	DRTILS			; draw tiles
 	JMP	PCLSCRCMD		; 1 - clear screen
 	JMP	PMAIN			; 2 - TODO: bulk blit for room transitions
 	JMP	PANTLERCMD		; 3 - update the antler energy colour
+	JMP	PPALCMD			; 4 - toggle GRB/RGB palette
 
 ; Exit command
 PEXITCMD:
@@ -124,9 +125,14 @@ KEYINT:	MOV	@#177010, -(SP)
 	BIS	#PKEYST, @#177014
 	BR	90$
 16$:	CMP	R0, #115		; C_KEY_X (menu exit)
-	BNE	90$
+	BNE	17$
 	MOV	#<PPUMENU/2>, @#177010
 	BIS	#PMKEYX, @#177014
+	BR	90$
+17$:	CMP	R0, #53			; C_KEY_P (0053, menu palette)
+	BNE	90$
+	MOV	#<PPUMENU/2>, @#177010
+	BIS	#PMKEYP, @#177014
 	BR	90$
 ; key released
 50$:	BIC	#^B1111111111110000, R0
@@ -134,9 +140,11 @@ KEYINT:	MOV	@#177010, -(SP)
 	BNE	51$
 	BIC	#PKEYLT, @#177014
 	BR	90$
-51$:	CMP	R0, #^B1011		; right
+51$:	CMP	R0, #^B1011		; right (P shares this row)
 	BNE	52$
 	BIC	#PKEYRT, @#177014
+	MOV	#<PPUMENU/2>, @#177010
+	BIC	#PMKEYP, @#177014
 	BR	90$
 52$:	CMP	R0, #^B1100		; up down
 	BNE	53$
@@ -297,15 +305,57 @@ PSOUND:	CALL	TIMRIN
 	MOV	#^B01000111, @#177710	; allow int, start, timer
 99$:	JMP	PDONE			; return to PPU main loop
 
-; Update the antler energy colour: the CPU stages the target ANTPAL+2 word
-; in PPUDAT (CPU-side memory, so read through the 177010/177014 cross-
-; processor port, same as PMAIN's own command read) then sends command 3.
-; ANTPAL itself is PPU-local memory -- a plain MOV reaches it directly.
+; Update the antler energy colour: the CPU stages the energy index
+; (15 - ENERGY, 0 = full/white) in PPUDAT and sends command 3.  Store it
+; and let PUTANT pick the GRB/RGB antler table by the PPU's PALNO.
 PANTLERCMD:
 	MOV	#<PPUDAT/2>, @#177010	; point the port at the CPU's PPUDAT
-	MOV	@#177014, R0		; read the staged word through it
-	MOV	R0, @#<ANTPAL+2>
+	MOV	@#177014, R0		; read the staged index through it
+	MOV	R0, ANTIDX
+	CALL	PUTANT
 	JMP	PDONE			; acknowledge + return to PPU main loop
+
+; Toggle the GRB/RGB palette (command 4, no payload).  Updates every palette
+; tag used in the play area: main screen palette (SRCPAL), its copies in the
+; antler and HUD-resume tags, and the antler colour from the matching
+; ANTLERTAB[PALNO] entry for the current ANTIDX.
+PPALCMD:
+	MOV	PALNO, R0
+	BNE	10$
+	MOV	#1, R0
+	BR	20$
+10$:	CLR	R0
+20$:	MOV	R0, PALNO
+	ASL	R0
+	ASL	R0			; palette entry is 2 words = 4 bytes
+	MOV	PC, R1
+	ADD	#PALTAB-., R1
+	ADD	R0, R1
+	MOV	(R1)+, R0
+	MOV	R0, @#SRCPAL
+	MOV	R0, @#HUDPAL
+	MOV	R0, @#ANTPAL
+	MOV	(R1), R0
+	MOV	R0, @#<SRCPAL+2>
+	MOV	R0, @#<HUDPAL+2>
+	CALL	PUTANT
+	JMP	PDONE
+
+; Write ANTLERTAB[PALNO][ANTIDX] to ANTPAL+2.  Utilizes R0, R1.
+PUTANT:
+	MOV	PALNO, R1
+	BEQ	10$
+	MOV	PC, R1
+	ADD	#ANTLERTAB1-., R1
+	BR	20$
+10$:	MOV	PC, R1
+	ADD	#ANTLERTAB0-., R1
+20$:	MOV	ANTIDX, R0
+	ASL	R0
+	ADD	R0, R1
+	MOV	(R1), R0
+	MOV	R0, @#<ANTPAL+2>
+	RETURN
 
 ; sound timer interrupt (LO)
 SNINTL:	MOV	R0, -(SP)
@@ -359,6 +409,51 @@ COLTBL:	.WORD	^B0000000000000000, ^B0000000000000000
 	.WORD	^B0101010101010101, ^B0101010101010101
 	.WORD	^B0110011001100110, ^B0110011001100110
 	.WORD	^B0111011101110111, ^B0111011101110111
+
+; --- Palette data (PPU-local; PALNO 0 = GRB, 1 = RGB) -----------------------
+; PALNO/PALTAB are also read by CPU STPAL at startup, before RUNPPU uploads
+; this block and SHADOWPIX overwrites the CPU copy.  GRB is the normal UKNC
+; palette; RGB has the G/R bits (bits 2/1) swapped in every nibble.
+PALNO:	.WORD	0			; current palette: 0 GRB / 1 RGB
+PALTAB:	.WORD	^B1011101010011000	; palette 0: GRB
+	.WORD	^B1111111011011100
+	.WORD	^B1101110010011000	; palette 1: RGB (G/R swapped)
+	.WORD	^B1111111010111010
+
+; Antler colour: ANTPAL+2 word per energy index (15 - ENERGY, 0 = full/white).
+; One table per palette; the low 12 bits match the palette's word2, the high
+; nibble is the energy hue.
+ANTIDX:	.WORD	0			; current index into ANTLERTAB0/1
+ANTLERTAB0:	.WORD	177334		; ENERGY 15 -- white
+	.WORD	177334		; ENERGY 14 -- white
+	.WORD	167334		; ENERGY 13 -- yellow
+	.WORD	167334		; ENERGY 12 -- yellow
+	.WORD	157334		; ENERGY 11 -- cyan
+	.WORD	157334		; ENERGY 10 -- cyan
+	.WORD	147334		; ENERGY 9 -- green
+	.WORD	147334		; ENERGY 8 -- green
+	.WORD	137334		; ENERGY 7 -- magenta
+	.WORD	137334		; ENERGY 6 -- magenta
+	.WORD	127334		; ENERGY 5 -- red
+	.WORD	127334		; ENERGY 4 -- red
+	.WORD	117334		; ENERGY 3 -- blue
+	.WORD	017334		; ENERGY 2 -- blue (critical floor)
+	.WORD	017334		; ENERGY 1 -- blue
+ANTLERTAB1:	.WORD	177272		; ENERGY 15 -- white
+	.WORD	177272		; ENERGY 14 -- white
+	.WORD	167272		; ENERGY 13 -- yellow
+	.WORD	167272		; ENERGY 12 -- yellow
+	.WORD	137272		; ENERGY 11
+	.WORD	137272		; ENERGY 10
+	.WORD	127272		; ENERGY 9
+	.WORD	127272		; ENERGY 8
+	.WORD	157272		; ENERGY 7
+	.WORD	157272		; ENERGY 6
+	.WORD	147272		; ENERGY 5
+	.WORD	147272		; ENERGY 4
+	.WORD	117272		; ENERGY 3
+	.WORD	017272		; ENERGY 2
+	.WORD	017272		; ENERGY 1
 
 TMPBUF:	.BLKW	8.			; Temp buffer for tile drawing
 BKP054:	.WORD	0			; Saved 177054

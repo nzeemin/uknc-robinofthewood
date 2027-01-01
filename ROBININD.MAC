@@ -303,6 +303,13 @@ MCONTROLS:
 	.BYTE	000
 	.BYTE	105,000,		; attributes
 
+; "P - PALETTE" -- port-only addition, no ZX equivalent; above "X - EXIT".
+MPALETTE:
+	.BYTE	28., 112.		; column 7, pixel row 112 (char row 14)
+	.ASCII	/P - PALETTE/
+	.BYTE	000
+	.BYTE	000			; empty attribute stream (same fallback)
+
 ; "X - EXIT" -- port-only addition, no ZX equivalent; shown above start line.
 MEXIT:
 	.BYTE	28., 120.		; column 7, pixel row 120 (char row 15)

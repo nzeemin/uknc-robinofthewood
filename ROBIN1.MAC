@@ -258,26 +258,18 @@ STOPPU:
 	CLR	PPUKEY
 	RETURN
 
-PALNO:	.WORD	0		; Current palette number
-; Palette to set up in the PPU memory
-;		 |____....____....|
+; Default UKNC palette restored on exit.  The two selectable game palettes
+; (PALNO 0 = GRB, 1 = RGB) and PALTAB live in ROBINPP.MAC's PPU block; STPAL
+; at startup reads the CPU copy before RUNPPU uploads the block/overwrites it.
 PALETD:	.WORD	^B1011101010011000	; Default UKNC palette
 	.WORD	^B1111111011011100	;
-PALETT:	.WORD	^B1011101010011000	; Game palette 0
-	.WORD	^B1111111011011100	;
-	.WORD	^B1010100111010000	; Game palette 1
-	.WORD	^B1010101011011100	;
-	.WORD	^B1011111110011001	; Game palette 2
-	.WORD	^B1111111111011100	;
-	.WORD	^B0100000001101111	; Game palette 3
-	.WORD	^B0000001100100001	;
 
 ; Parameters block used to exchange with PPU using Channel 2
 PPBLCK:	.BYTE	0		; This byte will have error code or zero
 PPBCMD:	.BYTE	20		; Command (01-get memory, 02-free memory 10-read, 20-write, 30-start)
 	.WORD	32		; Device - PPU
 PPBAPP:	.WORD	002470		; Address in PPU RAM - two words for the new palette
-PPBACP:	.WORD	PALETT		; Address in CPU RAM - address for the palette
+PPBACP:	.WORD	PALETD		; Address in CPU RAM - address for the palette
 	.WORD	2		; Block length in bytes
 PPBADR:	.WORD	PPBLCK		; Start address of the parameters block
 	.WORD	401		; Stop element (used in the exchange)
@@ -286,12 +278,13 @@ PPBADR:	.WORD	PPBLCK		; Start address of the parameters block
 STPALD:
 	MOV	#PALETD, R0
 	BR	STPAL1
-; Set up the palette
+; Set up the palette: PALNO 0/1 selects PALTAB[0/1] in the PPU block.  Called
+; only from START, before RUNPPU, so the CPU copy of PALNO/PALTAB is intact.
 STPAL:	MOV	@#PALNO, R0
-	BIC	#177774, R0		; 0..3
+	BIC	#^C1, R0		; 0..1
 	ASL	R0
 	ASL	R0			; x4
-	ADD	#PALETT, R0
+	ADD	#PALTAB, R0
 STPAL1:	MOV	R0, @#PPBACP
 ;	BR	PPSEND
 
@@ -308,41 +301,16 @@ PPSEND:	MOV	#PPBADR, R0
 	RETURN
 
 ; Push the antler colour matching ENERGY (ROBINCOR.MAC) to ANTPAL+2.  No
-; parameters -- reads ENERGY itself and looks up ANTLERTAB.  PPBLCK/PPSEND
-; (channel 2) only works before RUNPPU hands the PPU over to our own PMAIN
-; loop -- once that loop is running, the PPU stops listening to channel 2 --
-; so this instead stages the word in PPUDAT and sends command 3, which
-; PANTLERCMD (PPSTA's PMAIN dispatch, above) picks up and writes into its own
-; local ANTPAL+2.  Utilizes R0, R1.
+; parameters -- reads ENERGY itself and stages the energy index (15 - ENERGY,
+; 0 = full) in PPUDAT, then sends command 3; PANTLERCMD stores it in ANTIDX
+; and PUTANT (ROBINPP.MAC) picks ANTLERTAB0/1 by the PPU's PALNO.
+; Utilizes R0, R1.
 STANTLER:
-	MOV	#15., R0		; ANTLERTAB is declared high-to-low (ENERGY 15
-	SUB	ENERGY, R0		; first), so the index counts down from there
-	ASL	R0			; word index into ANTLERTAB
-	ADD	#ANTLERTAB, R0
-	MOV	(R0), PPUDAT
+	MOV	#15., R0		; index counts down from full energy
+	SUB	ENERGY, R0
+	MOV	R0, PPUDAT
 	PPUCMW	#3
 	RETURN
-; ANTPAL+2 word per ENERGY value 2-15 (index = ENERGY-2), decoded this
-; session -- see docs/DisplayList.md's "Palette word format" section.  The
-; low 12 bits of every entry are SRCPAL's own codes 4-6, untouched since the
-; antler glyph only ever uses code 7 (the top nibble, bits 15-12).
-; No bright/dim (Y-bit) alternation -- too much contrast between adjacent
-; ENERGY steps -- just steps through the 8 hues at full brightness.
-ANTLERTAB:	.WORD	177334		; ENERGY 15 -- white
-		.WORD	177334		; ENERGY 14 -- white
-		.WORD	167334		; ENERGY 13 -- yellow
-		.WORD	167334		; ENERGY 12 -- yellow
-		.WORD	157334		; ENERGY 11 -- cyan
-		.WORD	157334		; ENERGY 10 -- cyan
-		.WORD	147334		; ENERGY 9 -- green
-		.WORD	147334		; ENERGY 8 -- green
-		.WORD	137334		; ENERGY 7 -- magenta
-		.WORD	137334		; ENERGY 6 -- magenta
-		.WORD	127334		; ENERGY 5 -- red
-		.WORD	127334		; ENERGY 4 -- red
-		.WORD	117334		; ENERGY 3 -- blue
-		.WORD	017334		; ENERGY 2 -- blue (critical floor)
-		.WORD	017334		; ENERGY 1 -- blue
 
 ;------------------------------------------------------------------------------
 

@@ -2625,9 +2625,10 @@ DBGROOMDRAW:
 ;------------------------------------------------------------------------------
 ; Stub title/menu screen, called from START in ROBIN1.MAC (after RUNPPU/
 ; CPUVSY, which START starts directly).  No real menu/options yet, just
-; "ROBIN OF THE WOOD", controls, "X - EXIT" and "PRESS FIRE TO START"
-; (ROBININD.MAC, port-only, no ZX equivalent) on an otherwise blank screen.
-; FIRE starts a game; X exits to RT-11 (menu-only key via PPUMENU).
+; "ROBIN OF THE WOOD", controls, "P - PALETTE", "X - EXIT" and
+; "PRESS FIRE TO START" (ROBININD.MAC, port-only, no ZX equivalent) on an
+; otherwise blank screen.  FIRE starts a game; P toggles GRB/RGB palette in
+; PPU; X exits to RT-11 (menu-only keys via PPUMENU).
 
 ; Shared shutdown: stop the CPU vsync counter / PPU renderer, return to RT-11.
 ; Used by MAINMENU on X.  Never returns.
@@ -2651,12 +2652,22 @@ MAINMENU:
 	CALL	PRINTSTR		; print "ROBIN OF THE WOOD"
 	MOV	#MCONTROLS, R0
 	CALL	PRINTSTR		; print "CONTROLS:"
+	MOV	#MPALETTE, R0		; "P - PALETTE"
+	CALL	PRINTSTR
 	MOV	#MEXIT, R0		; "X - EXIT"
 	CALL	PRINTSTR
 	MOV	#MPRESSKEY, R0		; "PRESS FIRE TO START"
 	CALL	PRINTSTR
 	CALL	DRAWALL
+	BR	8$
+11$:	PPUCMW	#4			; P => toggle GRB/RGB palette in PPU
+10$:	MOV	@#PPUMENU, R0
+	BIT	#PMKEYP, R0
+	BNE	10$			; wait for P release (one toggle per press)
+	BR	8$
 8$:	MOV	@#PPUMENU, R0
+	BIT	#PMKEYP, R0
+	BNE	11$
 	BIT	#PMKEYX, R0
 	BNE	SHUTDOWN		; X => exit to RT-11
 	MOV	@#PPUKEY, R0
