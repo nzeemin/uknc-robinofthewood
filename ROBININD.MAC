@@ -284,43 +284,44 @@ LD305:	.BYTE	100,220,002,151,150,147,146,145
 ;------------------------------------------------------------------------------
 
 MTITLE:	.BYTE	20., 0			; column, row
-	.ASCII	/ROBIN OF THE WOOD/<001><001>
-	.ASCII	/  /
-.INCLUDE /VERSIO.MAC/
+	.ASCII	/ROBIN OF THE WOOD/
 	.BYTE	000
 	.BYTE	107,107,107,107,107,107,107,107	; attributes
 	.BYTE	107,107,107,107,107,107,107,107
-	.BYTE	107
-	.BYTE	377,377
-	.BYTE	104,104,104,104,104,104,107,107	; attributes
-	.BYTE	104,000
+	.BYTE	107,000
 
 MCONTROLS:
-	.BYTE	20., 40.		; column, row
+	.BYTE	20., 30.		; column, row
 	.ASCII	/IN-GAME CONTROLS:/<001><001>
 	.ASCII	/  ARROW KEYS/<001><001>
-	.ASCII	/  SHIFT: FIRE/
+	.ASCII	/  SHIFT: FIRE/<001><001>
+	.ASCII	/  STOP: EXIT TO MENU/
 	.BYTE	000
 	.BYTE	105,000,		; attributes
 
-; "P - PALETTE" -- port-only addition, no ZX equivalent; above "X - EXIT".
-MPALETTE:
-	.BYTE	20., 120.		; column, row
-	.ASCII	/P  PALETTE/
-	.BYTE	000
-	.BYTE	000			; empty attribute stream (same fallback)
-
-; "X - EXIT" -- port-only addition, no ZX equivalent; shown above start line.
-MEXIT:
-	.BYTE	20., 140.		; column, row
+; Menu footer: start/palette/exit hints -- port-only additions, no ZX equivalent.
+MPRESSKEY:
+	.BYTE	20., 104.		; column, row
+	.ASCII	/FIRE TO START GAME/<001><001>
+	.ASCII	/P  PALETTE/<001><001>
 	.ASCII	/X  EXIT/
 	.BYTE	000
 	.BYTE	000			; empty attribute stream (same fallback)
 
-; "PRESS FIRE KEY" -- port-only addition, no ZX equivalent.
-MPRESSKEY:
-	.BYTE	20., 104.		; column, row
-	.ASCII	/FIRE TO START GAME/
+; Port author line -- port-only, green.
+MAUTHOR:
+	.BYTE	20., 190.		; column, row
+	.ASCII	/UKNC PORT BY NZEEMIN/
 	.BYTE	000
-	.BYTE	000			; empty attribute stream
+	.BYTE	104,104,104,104,104,104,104,104	; attributes
+	.BYTE	104,104,104,104,104,104,104,104
+	.BYTE	104,104,104,104,000
+
+MVERSION:
+	.BYTE	20., 200.		; column, row
+.INCLUDE /VERSIO.MAC/
+	.BYTE	000
+	.BYTE	104,104,104,104,107,107	; attributes
+	.BYTE	104,000
+
 	.EVEN
