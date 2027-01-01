@@ -30,6 +30,13 @@ DBGHERMITROOM = ^X0F0		; placeholder, pick any room distinct from
 ; tuning the zone.
 DBGPICKGATE = 0
 
+; !!DEBUG!! 1 = force the "exit door open" quest state for testing: starts
+; a new game with ARROWCOUNT = 3., the ZX $C462 open-gate condition for
+; $79/$BB (and hides the $4E closed-door hint in $65/$6E once that overlay
+; is ported).  It does not change ZX victory logic: stepping into room $69
+; is always the victory trigger.
+DBGDOOROPEN = 0
+
 ; Top row number for the HUD block under the game screen and antlers
 HUDROW0 = 21.
 
@@ -513,6 +520,39 @@ RECOLORCASTLE:
 90$:	RETURN
 
 ;------------------------------------------------------------------------------
+; Exit-door hint overlay -- partial port of ZX $C462 for the exit-door room
+; $79 only (the $BB key gate and forest doors $65/$6E are left for later).
+;
+; In room $79, once ARROWCOUNT (ZX $D5A1) reaches 3. (all 3 magic arrows
+; bought, or forced by DBGDOOROPEN=1), ZX draws the open/missing gate icon
+; $4D (message LB5F9) over the gate.  Like ZX $D631's shadow path this
+; overwrites shadow pixels AND writes the icon's attributes into SHADOWATR
+; (not just DIRTYCELLS), so the overlay recolours the existing gate cells;
+; the gate stays solid because those attrs are non-zero.
+;
+; LB5F9's attribute stream has a sixth $44 row beyond its five glyph rows
+; (it borrows LB630's leading $00 as terminator); the glyph-lockstep printer
+; never reaches it, so the four cells one row below the icon are filled here.
+;
+; Called on room entry after RECOLORCASTLE ($C40E), before MARKALLDIRTY.
+; Utilizes R0-R5.
+
+DOORHINT:
+	CMP	CURROOM, #^X079
+	BNE	90$
+	CMP	ARROWCOUNT, #3.
+	BNE	90$
+	MOV	#LB5F9+1, R0		; skip ZX leading $00 pad byte
+	MOV	#22., R1		; ZX $5010: D=$50/4 = 20 + $EB02 bias 2
+	MOV	#2, R2			; E=$10/8 = char row 2
+	CALL	PRINTZONE
+	MOV	#SHADOWATR+<7.*32.>+22., R1
+	MOV	#4., R2
+10$:	MOVB	#104, (R1)+		; $44: bright green ink on black paper
+	SOB	R2, 10$
+90$:	RETURN
+
+;------------------------------------------------------------------------------
 ; Clear the shadow screen -- the port of the ZX routine at $D03F.
 ;
 ; The ZX caller does XOR A first, so both areas are filled with 0.  Utilizes
@@ -553,7 +593,7 @@ ENTERROOM:
 	CALL	DRAWSCENARIO		; $C15E
 	;TODO: $C444 -- room $BB special recolour
 	CALL	RECOLORCASTLE		; $C40E
-	;TODO: $C462 -- single-column-room hint message
+	CALL	DOORHINT		; $C462 subset: exit-door hint in $79
 	;TODO: $C276 -- build the room's guards / boars
 	CALL	MARKALLDIRTY
 	CALL	OBJSHOW			; $D5A7's icon half -- this room's pickup, if
@@ -999,8 +1039,8 @@ ENTCHECK:
 	MOV	#HUDROW0, R2		; rows 21-24
 	CALL	PRINTAT
 	INC	ARROWCOUNT
-	;TODO: ARROWCOUNT==3 -- open the forest gate ($C462's hint message,
-	; not yet ported)
+	; ARROWCOUNT==3 is picked up by DOORHINT on the next $79 entry; the
+	; $BB key gate and $65/$6E forest-door overlays are not ported yet.
 90$:	RETURN
 
 ;------------------------------------------------------------------------------
@@ -1090,6 +1130,19 @@ PRINTGAME:
 	MOV	R2, PRTCROW
 	MOV	#PRTCOMMITSHADOW, PRTSINK
 	; PRTPOS/PRTROW stay stale -- PRTCOMMITSHADOW never reads them
+	BR	PRTSETUP
+
+; PRINTZONE -- like PRINTGAME, but the glyph's attribute is written into
+; SHADOWATR like ZX $D631's shadow path, overwriting both the pixels and
+; the cell attribute and marking the cell dirty.  Used for room-entry hint
+; overlays ($C462 door/gate icons) that must recolour existing scenery
+; cells; unlike PRINTGAME it intentionally makes non-zero-attr cells solid,
+; matching ZX collision behaviour.  R0 = string, R1 = column, R2 = row.
+PRINTZONE:
+	MOV	R1, PRTCOL0
+	MOV	R1, PRTCOL
+	MOV	R2, PRTCROW
+	MOV	#PRTCOMMITZONE, PRTSINK
 	BR	PRTSETUP
 
 ; PRINTERASE -- same string/column/row as the PRINTGAME call that drew an
@@ -1236,6 +1289,45 @@ PRTCOMMITSHADOW:
 	ADD	PRTCOL, R4
 	ADD	#DIRTYCELLS, R4
 	MOVB	R1, (R4)		; colour + dirty flag in one write (see above)
+	RETURN
+;
+; PRTCOMMITZONE -- one glyph of a PRINTZONE overlay: overwrite SHADOWPIX,
+; write the attribute into SHADOWATR (not DIRTYCELLS) and mark the cell
+; dirty.  R1 -> the glyph's 8. font bytes.  Utilizes R1-R5.
+;
+PRTCOMMITZONE:
+	MOV	PRTCROW, R4
+	SWAB	R4
+	CLRB	R4
+	ADD	PRTCOL, R4
+	ADD	#SHADOWPIX, R4
+	MOV	#8., R2
+60$:	CLR	R3
+	BISB	(R1)+, R3
+	TST	PRTMIR
+	BEQ	65$
+	MOVB	LFD00(R3), R3
+65$:	MOVB	R3, (R4)
+	ADD	#PLAYW, R4
+	SOB	R2, 60$
+; the cell attribute -- one from the stream, else the last real one seen
+	MOV	PRTATTP, R3
+	MOVB	(R3), R1
+	BEQ	70$
+	CMPB	R1, #377
+	BEQ	70$
+	MOVB	R1, PRTLAST
+	INC	PRTATTP
+	BR	80$
+70$:	MOVB	PRTLAST, R1
+80$:	MOV	PRTCROW, R4
+	ASH	#5., R4
+	ADD	PRTCOL, R4
+	MOV	R4, R5
+	ADD	#SHADOWATR, R5
+	MOVB	R1, (R5)
+	ADD	#DIRTYCELLS, R4
+	MOVB	#1, (R4)
 	RETURN
 ;
 ; PRTCOMMITERASE -- XOR one glyph's pixels back off at (PRTCROW,PRTCOL),
@@ -2577,6 +2669,9 @@ GAMEMAIN:
 	CLR	SWORDFLAG
 	CLR	BOWFLAG
 	CLR	ARROWCOUNT
+  .IF NE DBGDOOROPEN
+	MOV	#3., ARROWCOUNT	; !!DEBUG!! exit door forced open (ZX $D5A1 == 3)
+  .ENDC
 	CLR	ENTPAID
 	CLR	ENTBOWCD
 	CLR	ARROWHITS
@@ -2987,6 +3082,56 @@ ROBACTSTEP:
 	MOV	#LSITR, 2(R4)
 50$:	JMP	STANTLER		; ROBIN1.MAC -- push the full-energy colour
 99$:	RETURN
+
+;------------------------------------------------------------------------------
+; VICTORY -- room $69 ending, the port of ZX $D085 plus the post-ending
+; sequence at $C001-$C021.  Reached from ROOMEDGE when a normal edge step
+; lands in room $69 (ZX $BFF5-$BFFB), with no item/flag check -- exactly the
+; ZX victory trigger.  Room $69 is never loaded/drawn.
+;
+; Minimal current flow: no side-wipe (item 26) and no ending melody (item 22).
+; Clear the real screen via the PPU's PCLSCR command as a temporary stand-in
+; for $CE81, compose LB6AC in the shadow screen and flush it with DRAWALL,
+; then wait for all keys released, delay ~0.243 s (12 frames at 50 Hz), and
+; wait for FIRE before returning to MAINMENU (no auto-start of a new game).
+; Utilizes R0-R5.
+
+VICTORY:
+	CLR	ROBACT			; leave any stagger cleanly
+	PPUCMW	#1			; TODO(item 26): replace with $CE81 side-wipe
+	CALL	CLRSHADOW		; ZX $D085/$D03F: clear shadow pixels+attrs
+	CALL	MARKALLDIRTY		; make blank cells repaint black too; must
+					; come before PRINTGAME so glyph colours
+					; aren't stomped back to 1.
+	MOV	#LB6AC+1, R0		; ROBININD.MAC victory text, skip the ZX
+					; leading $00 pad byte
+	MOV	#2, R1			; ZX $D631 shadow base $EB02: message
+					; column 0 is playfield column 2 (the
+					; inner 28-column playfield starts there)
+	CLR	R2			; row 0
+	CALL	PRINTGAME		; draw 17 rows into shadow (pixels+dirty colour)
+	CALL	DRAWALL			; flush the whole playfield to TILBUF
+;
+	; ZX $C002-$C00A: wait until all keys are released.
+10$:	MOV	@#PPUKEY, R0
+	BNE	10$
+;
+	; ZX $C00C-$C012: ~0.243 s delay = 12 frames at 50 Hz.  Also gives the
+	; PPU time to drain the victory cells from TILBUF before the key wait.
+	MOV	#12., R1
+	MOV	FRAMES, R0
+20$:	CMP	FRAMES, R0
+	BEQ	20$
+	MOV	FRAMES, R0
+	SOB	R1, 20$
+;
+	; TODO(item 22): play ending melody $8C74 (~2.719 s, $8A83) here.
+;
+	; ZX $C017-$C01F: wait for FIRE (the port's stand-in for "any key").
+30$:	MOV	@#PPUKEY, R0
+	BIT	#PKEYFR, R0
+	BEQ	30$
+	JMP	MAINMENU
 
 ;------------------------------------------------------------------------------
 ; GAME OVER -- print the message (ROBININD.MAC's LB663, already ported but
@@ -3422,7 +3567,10 @@ ROOMEDGE:
 	BIC	#^C17, R0		; row was 0 => wrap to the last row, same column
 	ADD	#<NROWS-1>*ROWSTEP, R0
 ;
-80$:	MOV	R0, CURROOM
+80$:	CMP	R0, #^X069		; ZX $BFF5-$BFFB: room $69 is victory
+	BNE	85$
+	JMP	VICTORY			; skip room load entirely (never draw $69)
+85$:	MOV	R0, CURROOM
 	CALL	ENTERROOM		; clears the shadow screen and redraws the room
 	CALL	GUARDROLL		; re-roll this room's guard seeds (ZX $C276)
 	CALL	GUARDINIT		; spawn this room's guards (ZX $C276)
