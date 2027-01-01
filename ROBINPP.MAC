@@ -66,6 +66,8 @@ PMAIN:	CALL	DRTILS			; draw tiles
 	JMP	PMAIN			; 2 - TODO: bulk blit for room transitions
 	JMP	PANTLERCMD		; 3 - update the antler energy colour
 	JMP	PPALCMD			; 4 - toggle GRB/RGB palette
+	JMP	SFXCMD			; 5 - play SFX id staged in PPUDAT
+	JMP	SILENCECMD		; 6 - stop all sound (SFX + music)
 
 ; Exit command
 PEXITCMD:
@@ -280,30 +282,77 @@ ANTPAL	= 004100		; the antler tag's [tag1,tag2] -- recolour these
 HUDPAL	= 004200		; the HUD-resume tag's [tag1,tag2]
 SRCPAL	= 002470		; source: the main screen palette, copied at init
 
+; 50 Hz PPU vsync interrupt: step the $DFF4/$E00D sweep, starting one
+; 10-toggle timer burst per frame.  Sweep state mirrors the ZX operands:
+; arm sets STEP=LEVEL=S; on each frame A = (LEVEL+STEP) & 0377 and the
+; burst half-period is looked up in SWTBL (converted from the ZX formula).
+; If the timer is busy with a one-shot SFX, this frame's burst is skipped
+; while the sweep state still advances.  SNDMUSIC gates all SFX sweeps.
 VSYINT:
+	MOV	R0, -(SP)
+	MOV	R1, -(SP)
+	MOV	R2, -(SP)
+	TST	SNDMUSIC
+	BNE	VSYEXIT
+	TST	SWEEPACT
+	BEQ	VSYEXIT
+	MOV	SWEEPLEVEL, R0
+	ADD	SWEEPSTEP, R0
+	BIC	#^C377, R0		; mod 256
+	MOV	R0, SWEEPLEVEL
+	BNE	VSY1
+	CLR	SWEEPACT		; E=0 is the final burst
+VSY1:	TST	SNDMODE
+	BNE	VSYEXIT			; timer busy: skip this frame's burst
+	MOV	PC, R1
+	ADD	#SWTBL-., R1		; position-independent SWTBL base
+	ADD	R0, R1
+	MOVB	(R1), R1		; period in timer ticks
+	BIC	#^C377, R1		; zero-extend byte
+	CMP	R1, #SNDMIN
+	BGE	VSY2
+	MOV	#SNDMIN, R1
+VSY2:	MOV	#SNMODESWEEP, SNDMODE
+	MOV	#10., SNDCNT
+	MOV	R1, SNDWAIT
+	MOV	R1, @#177712
+	TST	@#177714
+	TST	@#177714
+	BIC	#200, @#177716		; burst starts low
+	MOV	PC, R0
+	ADD	#SNINTH-., R0
+	MOV	R0, @#304
+	MOV	#^B01000011, @#177710	; 4us timer, start, interrupts
+VSYEXIT:
+	MOV	(SP)+, R2
+	MOV	(SP)+, R1
+	MOV	(SP)+, R0
 	RTI
 
-SNDADR:	.WORD	0
+; Sound engine mode / timer constants
+SNMODETAB = 1.		; SABOT2 SNDxxx table (16us timer tick)
+SNMODERISE  = 2.		; $D9E9 rising chirp (4us tick)
+SNMODEFALL  = 3.		; $BF54 falling chirp (4us tick)
+SNMODENOISE = 4.		; $BD84 LFSR noise (4us tick)
+SNMODESWEEP = 5.		; one 10-toggle $DFF4 burst (4us tick)
+SNDMIN	= 8.			; minimum half-period, timer ticks (32us)
+SNDMINQ4 = 128.			; same in Q4 fixed point (16*8)
+; Noise toggle count: each timer ISR takes ~170us on the PPU plus the
+; programmed 8..11 tick (32..44us) wait, so ~525 toggles give ~109ms.
+SNDNOISECNT = 525.
 
-; Start to play sound; R0 = sound number multiplied by 4
-PSOUND:	CALL	TIMRIN
-	ASR	R0			; divide by 2
-	ADD	PC, R0
-	ADD	#SNDTAB-., R0
-	ADD	(R0), R0
-	BEQ	99$
-	MOV	(R0)+, R1
-	BEQ	99$
-	MOV	R0, SNDADR
-	MOV	R1, @#177712		; load counter
-	TST	@#177714
-	TST	@#177714
-	BIC	#200, @#177716		; sound to LO
-	MOV	PC, R0
-	ADD	#SNINTH+2-., R0		; set sound interrupt to HI
-	MOV	R0, @#304
-	MOV	#^B01000111, @#177710	; allow int, start, timer
-99$:	JMP	PDONE			; return to PPU main loop
+SNDADR:	.WORD	0		; table-mode next word pointer
+SNDREQ:	.WORD	0		; last SFX id read from PPUDAT
+SNDMUSIC: .WORD	0		; non-zero while future music owns sound
+SNDMODE: .WORD	0		; current generator mode (SNMODE_*)
+SNDCNT:	.WORD	0		; remaining toggles
+SNDWAIT: .WORD	0		; chirp: Q4 ticks; noise/sweep: ticks
+SNDDELTA: .WORD	0		; chirp Q4 step per toggle
+SNDSPEC: .WORD	0		; one-shot second-value override ($BF54 B=0)
+SNDLFSR: .WORD	0		; noise PRNG state
+SWEEPACT: .WORD	0		; $DFF4 sweep active
+SWEEPSTEP: .WORD	0		; $E00D S operand
+SWEEPLEVEL: .WORD	0		; ZX $DFF5 current A level
 
 ; Update the antler energy colour: the CPU stages the energy index
 ; (15 - ENERGY, 0 = full/white) in PPUDAT and sends command 3.  Store it
@@ -357,48 +406,296 @@ PUTANT:
 	MOV	R0, @#<ANTPAL+2>
 	RETURN
 
-; sound timer interrupt (LO)
+; Play a sound effect (command 5): the CPU stages an SFX id in PPUDAT.
+; SNDMUSIC gates all SFX while future music owns the sound hardware.
+; A new SFX replaces the current one (and cancels any active sweep).
+SFXCMD:
+	MOV	#<PPUDAT/2>, @#177010	; point the port at the CPU's PPUDAT
+	MOV	@#177014, R0		; read the staged effect id
+	MOV	R0, SNDREQ		; keep last id (debug / handshake)
+	TST	SNDMUSIC
+	BNE	SFXDONE			; music playing -> SFX ignored
+	CMP	R0, #1
+	BLT	SFXDONE
+	CMP	R0, #13.
+	BGT	SFXDONE
+	CALL	TIMRIN			; stop previous timer/effect
+	CLR	SWEEPACT
+	CLR	SWEEPSTEP
+	CLR	SWEEPLEVEL
+	ASL	R0
+	ASL	R0
+	ASL	R0			; id * 8 bytes (4-word record)
+	MOV	PC, R1
+	ADD	#SFXTAB-., R1		; position-independent SFXTAB base
+	ADD	R1, R0
+	MOV	(R0)+, R1		; effect type; R0 -> params
+	CMP	R1, #SNMODETAB
+	BEQ	STARTTAB
+	CMP	R1, #SNMODERISE
+	BEQ	STARTRISE
+	CMP	R1, #SNMODEFALL
+	BEQ	STARTFALL
+	CMP	R1, #SNMODENOISE
+	BEQ	STARTNOISE
+	CMP	R1, #SNMODESWEEP
+	BEQ	STARTSWEEP
+SFXDONE:
+	JMP	PDONE
+
+; Silence all sound (command 6): stop the timer/effect, mute the beeper and
+; the hardware frequency grid, clear sweep, request and music flag.
+SILENCECMD:
+	CALL	TIMRIN			; stop timer, clear reload/mode, mute
+	BIC	#^B0001111110000000, @#177716	; mute beeper + freq grid (7-12)
+	CLR	SNDREQ
+	CLR	SNDMUSIC
+	CLR	SWEEPACT
+	CLR	SWEEPSTEP
+	CLR	SWEEPLEVEL
+	;TODO(item 22): reset future music player state here
+	JMP	PDONE
+
+; Common timer start: R1 = initial wait (ticks), R2 = 177710 control word.
+; Caller has already set SNDMODE/SNDCNT/etc.  Starts the timer and leaves
+; SNINTN vector ready for the first (HI) toggle.
+SNDGO:
+	MOV	R1, @#177712		; load initial count
+	TST	@#177714
+	TST	@#177714
+	BIC	#200, @#177716		; start low
+	MOV	PC, R0
+	ADD	#SNINTH-., R0		; first timer IRQ -> HI
+	MOV	R0, @#304
+	MOV	R2, @#177710		; start timer + interrupts
+	JMP	PDONE
+
+; Table-mode start: SABOT2 SNDxxx list, first word already initial delay.
+; p1 is a byte offset from SFXTAB (position-independent pointer).
+STARTTAB:
+	MOV	(R0), R0		; offset from SFXTAB to table
+	MOV	PC, R1
+	ADD	#SFXTAB-., R1
+	ADD	R0, R1
+	MOV	(R1)+, R2		; initial delay
+	BEQ	SFXDONE
+	MOV	R1, SNDADR
+	MOV	#SNMODETAB, SNDMODE
+	MOV	R2, R1
+	MOV	#^B01000111, R2		; 16us tick (SABOT2 table scale)
+	JMP	SNDGO
+
+; Chirp start: descriptor = count, wait0 (Q4 timer ticks), delta (Q4).
+STARTRISE:
+	MOV	#SNMODERISE, SNDMODE
+	BR	STARTCHIRP
+STARTFALL:
+	MOV	#SNMODEFALL, SNDMODE
+STARTCHIRP:
+	MOV	(R0)+, SNDCNT
+	MOV	(R0)+, SNDWAIT
+	MOV	(R0)+, SNDDELTA
+	CLR	SNDSPEC
+	CMP	SNDMODE, #SNMODEFALL
+	BNE	CHIRPWAIT
+	CMP	SNDCNT, #128.
+	BNE	CHIRPWAIT
+	MOV	#23., SNDSPEC		; $BF54 B=0: second wait ramp start
+CHIRPWAIT:
+	MOV	SNDWAIT, R1
+	ADD	#8., R1			; round Q4 to nearest tick
+	ASH	#-4., R1
+	CMP	R1, #SNDMIN
+	BGE	CHIRPSTART
+	MOV	#SNDMIN, R1
+CHIRPSTART:
+	MOV	#^B01000011, R2		; 4us tick
+	JMP	SNDGO
+
+; Noise start: descriptor = toggle count, plus fixed LFSR period range.
+STARTNOISE:
+	MOV	(R0), SNDCNT
+	MOV	#SNMODENOISE, SNDMODE
+	MOV	#12345., SNDLFSR
+	CLR	SNDSPEC
+	MOV	#10., R1		; initial delay ~10 ticks
+	MOV	#^B01000011, R2		; 4us tick
+	JMP	SNDGO
+
+; Sweep arm: descriptor = S.  Timer stays off until the next VSYINT.
+STARTSWEEP:
+	MOV	(R0), R1
+	MOV	R1, SWEEPSTEP
+	MOV	R1, SWEEPLEVEL
+	MOV	#1, SWEEPACT
+	CLR	SNDMODE
+	JMP	PDONE
+
+; Sound timer interrupt (LO): toggle beeper low, point vector to HI.
 SNINTL:	MOV	R0, -(SP)
+	MOV	R1, -(SP)
 	BIC	#200, @#177716
 	MOV	PC, R0
-	ADD	#SNINTH+2-., R0
+	ADD	#SNINTH-., R0
 	MOV	R0, @#304
 	BR	SNINTN
-; sound timer interrupt (HI)
+; Sound timer interrupt (HI): toggle beeper high, point vector to LO.
 SNINTH:	MOV	R0, -(SP)
+	MOV	R1, -(SP)
 	BIS	#200, @#177716
 	MOV	PC, R0
-	ADD	#SNINTL+2-., R0
+	ADD	#SNINTL-., R0
 	MOV	R0, @#304
-;
-SNINTN:	MOV	(SP)+, R0
-	MOV	@SNDADR, @#177712	; update timer
-	BEQ	90$			; end of sound?
+
+SNINTN:
+	MOV	SNDMODE, R0
+	BEQ	SNSTOP
+	CMP	R0, #SNMODETAB
+	BEQ	SNTABLE
+	CMP	R0, #SNMODERISE
+	BEQ	SNCHIRP
+	CMP	R0, #SNMODEFALL
+	BEQ	SNCHIRP
+	CMP	R0, #SNMODENOISE
+	BEQ	SNNOISE
+	CMP	R0, #SNMODESWEEP
+	BEQ	SNSWEEP
+	BR	SNSTOP
+
+; Table mode: fetch next period word; 0 ends the sound.
+SNTABLE:
+	MOV	@SNDADR, R1
+	BEQ	SNSTOP
+	MOV	R1, @#177712
 	ADD	#2, SNDADR
 	TST	@#177714
 	TST	@#177714
-	RTI
-90$:	CLR	@#177710		; stop timer and ints
+	BR	SNEXIT
+
+; Chirp modes: count toggles, ramp half-period, reload timer.
+SNCHIRP:
+	DEC	SNDCNT
+	BEQ	SNSTOP
+	MOV	SNDSPEC, R0
+	BEQ	SNCH1
+	MOV	R0, SNDWAIT
+	CLR	SNDSPEC
+	BR	SNCH2
+SNCH1:
+	MOV	SNDWAIT, R0
+	ADD	SNDDELTA, R0
+	CMP	R0, #SNDMINQ4
+	BGE	SNCH15
+	MOV	#SNDMINQ4, R0
+SNCH15:
+	MOV	R0, SNDWAIT
+SNCH2:
+	MOV	SNDWAIT, R0
+	ADD	#8., R0
+	ASH	#-4., R0
+	CMP	R0, #SNDMIN
+	BGE	SNCH3
+	MOV	#SNDMIN, R0
+SNCH3:
+	MOV	R0, @#177712
 	TST	@#177714
 	TST	@#177714
+	BR	SNEXIT
+
+; Noise mode: LFSR picks 8..11 tick half-periods.
+SNNOISE:
+	DEC	SNDCNT
+	BEQ	SNSTOP
+	MOV	SNDLFSR, R0
+	CLC
+	ROR	R0
+	BCC	SNNOIS1
+	MOV	#46080., R1
+	XOR	R1, R0
+SNNOIS1:
+	MOV	R0, SNDLFSR
+	BIC	#^C3, R0
+	ADD	#SNDMIN, R0
+	MOV	R0, @#177712
+	TST	@#177714
+	TST	@#177714
+	BR	SNEXIT
+
+; Sweep burst: 10 toggles at the fixed period, then stop timer only
+; (SWEEPACT/SWEEPLEVEL stay live for the next VSYINT frame).
+SNSWEEP:
+	DEC	SNDCNT
+	BEQ	SNSTOP
+	MOV	SNDWAIT, R0
+	MOV	R0, @#177712
+	TST	@#177714
+	TST	@#177714
+	BR	SNEXIT
+
+SNSTOP:
+	CALL	TIMRIN			; stop timer, mute, clear mode/count
+SNEXIT:
+	MOV	(SP)+, R1
+	MOV	(SP)+, R0
 	RTI
 
-; timer init (stop, clear counter)
+; Timer init: stop timer, clear latch, mute, clear generator state.
+; Preserves all registers (used from command handlers and timer ISR stop).
 TIMRIN:
 	CLR	@#177710		; clear control, stop
 	CLR	@#177712		; clear buffer
+	BIC	#200, @#177716
+	CLR	SNDMODE
+	CLR	SNDCNT
+	CLR	SNDSPEC
 	TST	@#177714
 	TST	@#177714
 	RETURN
 
-SNDTAB:	.WORD	0			; stub for sound 0
-	.WORD	SND001-.		; 1
-;
-	.RADIX	10
-; Sound: placeholder
-SND001:	.WORD	30,30, 30,30, 20,20
-	.WORD	0
-	.RADIX	8
+; SFX descriptor table: 4 words per id (type, p1, p2, p3).
+; Chirps: p1=count, p2=wait0 in Q4 ticks (1 tick=14 ZX T at 4us),
+;         p3=delta Q4 per toggle.
+; Noise:  p1=toggle count.
+; Sweep:  p1=S operand for $E00D.
+; Table:  p1=byte offset from SFXTAB to SABOT2-format word list.
+	.EVEN
+SFXTAB:
+	.WORD	0, 0, 0, 0			; 0 unused
+	.WORD	SNMODERISE, 50., 400., -6.	; 1 SFXBAG ($D9E9 B=50)
+	.WORD	SNMODERISE, 100., 518., -5.	; 2 SFXSHORT ($D9E9 B=100)
+	.WORD	SNMODERISE, 120., 875., -7.	; 3 SFXQUIV ($D9E9 B=120)
+	.WORD	SNMODERISE, 192., 2172., -11.	; 4 SFXLIFE ($D9E9 B=192)
+	.WORD	SNMODEFALL, 64., 746., 12.	; 5 SFXLAUNCH ($BF54 B=64)
+	.WORD	SNMODEFALL, 128., 1706., 7.	; 6 SFXHITARROW ($BF54 B=0)
+	.WORD	SNMODEFALL, 32., 1216., 13.	; 7 SFXHITBOAR ($BF54 B=96)
+	.WORD	SNMODENOISE, SNDNOISECNT, 0, 0 ; 8 SFXGUARDHIT ($BD84)
+	.WORD	SNMODESWEEP, 4., 0, 0		; 9 SFXHEAL ($E00D S=4)
+	.WORD	SNMODESWEEP, 255., 0, 0		; 10 SFXCRIT ($E00D S=255)
+	.WORD	SNMODESWEEP, 2., 0, 0		; 11 SFXWITCH ($E00D S=2)
+	.WORD	SNMODESWEEP, 16., 0, 0		; 12 SFXENT ($E00D S=16)
+	.WORD	SNMODENOISE, SNDNOISECNT, 0, 0 ; 13 SFXWIPE (p.26 hook)
+
+; $DFF4 sweep period lookup: E (0..255) -> timer ticks at 4us, converted
+; from T = 35 + (E ? 13*E-5 : 3323) ZX T-states, rounded, clamped to SNDMIN.
+	.EVEN
+SWTBL:
+	.BYTE	360,010,010,010,010,010,010,011,012,012,013,014,015,016,017,020
+	.BYTE	021,022,023,024,025,026,027,030,030,031,032,033,034,035,036,037
+	.BYTE	040,041,042,043,044,044,045,046,047,050,051,052,053,054,055,056
+	.BYTE	057,060,061,062,062,063,064,065,066,067,070,071,072,073,074,075
+	.BYTE	076,076,077,100,101,102,103,104,105,106,107,110,111,112,113,114
+	.BYTE	114,115,116,117,120,121,122,123,124,125,126,127,130,130,131,132
+	.BYTE	133,134,135,136,137,140,141,142,143,144,145,146,146,147,150,151
+	.BYTE	152,153,154,155,156,157,160,161,162,162,163,164,165,166,167,170
+	.BYTE	171,172,173,174,175,176,177,200,200,201,202,203,204,205,206,207
+	.BYTE	210,211,212,213,214,214,215,216,217,220,221,222,223,224,225,226
+	.BYTE	227,230,231,232,232,233,234,235,236,237,240,241,242,243,244,245
+	.BYTE	246,246,247,250,251,252,253,254,255,256,257,260,261,262,263,264
+	.BYTE	264,265,266,267,270,271,272,273,274,275,276,277,300,300,301,302
+	.BYTE	303,304,305,306,307,310,311,312,313,314,315,316,316,317,320,321
+	.BYTE	322,323,324,325,326,327,330,331,332,332,333,334,335,336,337,340
+	.BYTE	341,342,343,344,345,346,347,350,350,351,352,353,354,355,356,357
+	.EVEN
 
 ; Color conversion table: PAPER color expansion, 3 bits -> two words
 COLTBL:	.WORD	^B0000000000000000, ^B0000000000000000

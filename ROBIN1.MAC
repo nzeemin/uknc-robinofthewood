@@ -73,6 +73,25 @@ PPUKEY = 1000 - 10
 
 TLBUFS = 32.	; Tile buffer size in records -- one play-area row
 
+; PPU commands (appended after command 4 in ROBINPP.MAC's PMAIN table)
+PPUSFXC = 5	; play SFX id staged in PPUDAT
+PPUSILENCEC = 6	; stop SFX, sweep and future music (silence)
+
+; SFX ids (see docs/PLAN_Sound.md); passed in PPUDAT by PLAYSFX
+SFXBAG       = 1.	; $D9E9 B=$32 (Bishop bag cue; future p.4)
+SFXSHORT     = 2.	; $D9E9 B=$64 (gold/flower/key)
+SFXQUIV      = 3.	; $D9E9 B=$78 (quiver)
+SFXLIFE      = 4.	; $D9E9 B=$C0 (wreath / extra-life)
+SFXLAUNCH    = 5.	; $BF54 B=$40 (Robin arrow launch; future p.19)
+SFXHITARROW  = 6.	; $BF54 B=$00 (guard arrow hits Robin)
+SFXHITBOAR   = 7.	; $BF54 B=$60 (boar bump; future p.1)
+SFXGUARDHIT  = 8.	; $BD84 noise 109 ms (future p.6/20)
+SFXHEAL      = 9.	; $E00D S=$04 (Hermit heal; future p.9)
+SFXCRIT      = 10.	; $E00D S=$FF (critical-hit stagger)
+SFXWITCH     = 11.	; $E00D S=$02 (Witch room flash; future p.8/25)
+SFXENT       = 12.	; $E00D S=$10 (Ent payment)
+SFXWIPE      = 13.	; $CE81 crackle (future p.26)
+
 ;------------------------------------------------------------------------------
 
 	.=001000
@@ -310,6 +329,20 @@ STANTLER:
 	SUB	ENERGY, R0
 	MOV	R0, PPUDAT
 	PPUCMW	#3
+	RETURN
+
+; Play one sound effect: R0 = SFX_* id.  Stage the id in PPUDAT and send
+; PPU command 5, waiting for the PPU to acknowledge.  No registers clobbered
+; (only condition flags).  Sound engine itself lives in ROBINPP.MAC.
+PLAYSFX:
+	MOV	R0, PPUDAT
+	PPUCMW	#PPUSFXC
+	RETURN
+
+; Stop all sound in the PPU (SFX, active sweep, future music): command 6.
+; No registers clobbered (only condition flags).
+SILENCE:
+	PPUCMW	#PPUSILENCEC
 	RETURN
 
 ;------------------------------------------------------------------------------

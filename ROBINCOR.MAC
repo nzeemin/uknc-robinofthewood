@@ -893,6 +893,16 @@ OBJMATCH:
 	CALL	PRINTERASE		; XOR the world icon's pixels back off
 ;
 	MOV	PKTYPE, R2
+	MOV	#SFXSHORT, R0		; gold/flower/key pickup beep
+	CMP	R2, #1
+	BNE	25$
+	MOV	#SFXLIFE, R0		; wreath / extra-life
+	BR	27$
+25$:	CMP	R2, #7
+	BNE	27$
+	MOV	#SFXQUIV, R0		; quiver
+27$:	CALL	PLAYSFX			; PPU SFX engine (ROBINPP.MAC)
+;
 	CMP	R2, #2			; gold
 	BNE	30$
 	MOV	#2, R0
@@ -1084,6 +1094,9 @@ ENTCHECK:
 ;
 	CALL	CARRYPOP		; remove 3 gold, redraw the carry row
 	MOV	#1, ENTPAID
+;
+	MOV	#SFXENT, R0		; $DF31/$E00D S=$10 payment sweep
+	CALL	PLAYSFX
 ;
 	TST	SWORDFLAG
 	BNE	30$
@@ -2239,6 +2252,7 @@ GUARDSTEP:
 	BIT	#40, R3			; bit 5 -- just hit (set by a future sword/
 	BEQ	42$			; arrow hit-test, not ported yet -- inert
 					; for now, wired for when it lands)
+					; TODO(item 21/p6,p20): SFXGUARDHIT noise here
 	BICB	#40, 2(R4)		; promote hit -> persistent dead
 	BISB	#20, 2(R4)
 	MOV	#LAC7B, 2(R5)		; death sequence, full play from the top
@@ -2712,6 +2726,7 @@ SHUTDOWN:
 	JMP	FINISH
 
 MAINMENU:
+	CALL	SILENCE			; stop SFX/sweep/music on menu entry (incl. STOP)
 	PPUCMW	#1			; clear the real screen via PPU command
 5$:	MOV	@#PPUKEY, R0		; wait for all gameplay keys to unpress
 	BNE	5$
@@ -2850,6 +2865,10 @@ GAMELOOP:
 	CALL	PROJSTEP		; step + redraw all 4 arrow slots (ZX $BF8A)
 	CALL	ARROWHIT		; hurt Robin on a guard's-arrow hit (ZX $BDA3)
 	CALL	ROBACTSTEP		; advance the critical-hit stagger, if any
+;TODO(item 21): future SFX hooks -- p1 boar hit (SFXHITBOAR),
+;  p4 Bishop bag (SFXBAG), p6/p20 guard hit (SFXGUARDHIT),
+;  p8/p25 Witch flash (SFXWITCH), p9 Hermit heal (SFXHEAL),
+;  p19 Robin arrow launch (SFXLAUNCH), p26 side-wipe (SFXWIPE).
 20$:
 	CALL	DRAWALL			; flush changed cells to the screen
 ;
@@ -3098,6 +3117,8 @@ ARROWHIT:
 					; doesn't erase what's already on screen
 	CLR	(R5)			; hit -- clear the arrow (word clear is
 					; fine, column 0 alone marks it empty)
+	MOV	#SFXHITARROW, R0	; $BF54 B=0 hit chirp (also with DBGNODAMAG)
+	CALL	PLAYSFX
   .IF NE DBGNODAMAG			; !!DEBUG!! arrow still clears, Robin doesn't
 	BR	90$			; take it -- no ENERGY change, no stagger
   .ENDC
@@ -3142,6 +3163,9 @@ ROBACTSTEP:
 	BEQ	20$			; already staggering -- countdown path
 	CMPB	ROBST, #9.
 	BEQ	20$
+;
+	MOV	#SFXCRIT, R0		; $CBA2/$E00D S=$FF stagger sweep
+	CALL	PLAYSFX
 ;
 	SUB	#2, LIVES		; extra-life penalty; PDP-11 signed underflow
 					; wraps the same way ZX's unguarded SUB does
@@ -3201,6 +3225,7 @@ ROBACTSTEP:
 VICTORY:
 	CLR	ROBACT			; leave any stagger cleanly
 	PPUCMW	#1			; TODO(item 26): replace with $CE81 side-wipe
+					; (+ TODO(item 21): SFXWIPE noise hook)
 	CALL	CLRSHADOW		; ZX $D085/$D03F: clear shadow pixels+attrs
 	CALL	MARKALLDIRTY		; make blank cells repaint black too; must
 					; come before PRINTGAME so glyph colours
