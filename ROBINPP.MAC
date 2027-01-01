@@ -1,0 +1,355 @@
+;==============================================================================
+; PPU code block
+
+PPSTA:
+	MTPS	#200
+; stop FDD
+	CLR	R0
+	CALL	@7132(R0)
+; backup and clean low addrs except 272
+	MOV	PC, R0
+	ADD	#BKP-., R0
+	CLR	R1
+	MOV	#400, R3
+10$:	MOV	(R1), (R0)+
+	CMP	R1, #272
+	BNE	20$
+	TST	(R1)+
+	BR	30$
+20$:	CLR	(R1)+
+30$:	SOB	R3, 10$
+	MOV	#2, (R3)		; set RTI at @#0
+
+; setup other
+	MOV	@#177054, BKP054
+; timers
+	BIC	#^B0000001000000000, @#177054	; enable vsync in CPU
+	BIC	#^B0000000100000000, @#177054	; enable vsync in PPU
+	BIC	#^B0001111110000000, @#177716	; sound init (mixer off)
+	MOV	#200, @#306			; PSW for PPU timer interrupt
+; keyboard
+	MOV	PC, R0
+	ADD	#KEYINT-., R0
+	MOV	R0, @#300
+	BIS	#100, @#177700		; allow keyboard interrupts
+; vsync
+	MOV	PC, R0
+	ADD	#VSYINT-., R0
+	MOV	R0, @#100
+	MOV	#200, @#102
+;
+	CALL	PCLSCR			; Clear screen
+;
+; splice the antler-energy and HUD-resume palette tags into the display list --
+; see the comment above ANTPAL/HUDPAL/SRCPAL for what this is doing
+	MOV	@#SRCPAL, @#ANTPAL
+	MOV	@#<SRCPAL+2>, @#<ANTPAL+2>
+	MOV	#<ANTPAL+6>, @#004076	; line 222 -> 4-word palette tag at ANTPAL
+	MOV	@#SRCPAL, @#HUDPAL
+	MOV	@#<SRCPAL+2>, @#<HUDPAL+2>
+	MOV	#<HUDPAL+6>, @#004176	; line 237 -> 4-word palette tag at HUDPAL
+PDONE:
+	MTPS	#0
+	MOV	#<PPUCOM/2>, @#177010	; ackn of command execution
+	CLR	@#177014
+;
+; Main loop of the PPU procedure
+PMAIN:	CALL	DRTILS			; draw tiles
+	MOV	#<PPUCOM/2>, @#177010	; get command from CPU
+	MOV	@#177014, R0
+	BMI	PEXITCMD		; exit PPU command
+	ASL	R0
+	ASL	R0
+	ADD	R0, PC
+	JMP	PMAIN			; 0 - no command
+	JMP	PCLSCRCMD		; 1 - clear screen
+	JMP	PMAIN			; 2 - TODO: bulk blit for room transitions
+	JMP	PANTLERCMD		; 3 - update the antler energy colour
+
+; Exit command
+PEXITCMD:
+	MTPS	#200
+; restore block 0..1000
+	MOV	PC, R0
+	ADD	#BKP-., R0
+	CLR	R1
+	MOV	#400, R3
+	MOV	(R0)+, (R1)+
+	SOB	R3, .-2
+	MOV	BKP054, @#177054
+;
+	CALL	PCLSCR			; Clear screen
+; signal to CPU: we're finished
+	MOV	#PPUCOM/2, @#177010
+	CLR	@#177014
+	MTPS	#0
+	RETURN
+
+; Clear the real screen (command 1) -- just PCLSCR, already used at PPU
+; init/exit, now also reachable from the CPU side for the menu/GAME OVER
+; transition (MAINMENU, ROBINCOR.MAC).
+PCLSCRCMD:
+	CALL	PCLSCR
+	JMP	PDONE			; acknowledge + return to PPU main loop
+
+; Keyboard interrupt handler
+KEYINT:	MOV	@#177010, -(SP)
+	MOV	R0, -(SP)
+	MOV	#<PPUKEY/2>, @#177010	; prepare addr of keys in CPU
+	MOVB	@#177702, R0		; scancode (read it just once)
+	BMI	50$
+; key pressed
+	CMP	R0, #116		; C_KEY_LEFT
+	BNE	11$
+	BIS	#PKEYLT, @#177014
+	BR	90$
+11$:	CMP	R0, #133		; C_KEY_RIGHT
+	BNE	12$
+	BIS	#PKEYRT, @#177014
+	BR	90$
+12$:	CMP	R0, #154		; C_KEY_UP
+	BNE	13$
+	BIS	#PKEYUP, @#177014
+	BR	90$
+13$:	CMP	R0, #134		; C_KEY_DOWN
+	BNE	14$
+	BIS	#PKEYDN, @#177014
+	BR	90$
+14$:	CMP	R0, #105		; C_KEY_SHIFT
+	BNE	15$
+	BIS	#PKEYFR, @#177014
+	BR	90$
+15$:	CMP	R0, #4			; C_KEY_STOP
+	BNE	90$
+	BIS	#PKEYST, @#177014
+	BR	90$
+; key released
+50$:	BIC	#^B1111111111110000, R0
+	CMP	R0, #^B1110		; left
+	BNE	51$
+	BIC	#PKEYLT, @#177014
+	BR	90$
+51$:	CMP	R0, #^B1011		; right
+	BNE	52$
+	BIC	#PKEYRT, @#177014
+	BR	90$
+52$:	CMP	R0, #^B1100		; up down
+	BNE	53$
+	BIC	#<PKEYUP+PKEYDN>, @#177014
+	BR	90$
+53$:	CMP	R0, #^B0101		; shift
+	BNE	90$
+	BIC	#PKEYFR, @#177014
+; exit interrupt
+90$:	MOV	(SP)+, R0
+	MOV	(SP)+, @#177010
+	RTI
+
+; Draw tiles
+; Sweeps the whole TILBUF ring; a record with a non-zero screen address word
+; is pending, gets blitted, then its address word is cleared to release the slot.
+DRTILS:
+	MOV	#<TILBUF/2>, R0
+	MOV	R0, -(SP)		; PUSH TILBUF/2
+	MOV	PC, -(SP)
+	ADD	#TMPBUF-., (SP)		; (SP) = temp buffer addr
+	MOV	#177010, R4		; mem index
+	MOV	#177014, R5		; mem data
+	MOV	#177024, R3		; pix data
+	MOV	#TLBUFS, <91$+2>	; tiles max
+10$:
+	MOV	2(SP), (R4)		; TILBUF/2
+	MOV	(R5), R1		; get screen address
+	BEQ	90$			; nothing to draw =>
+	MOV	R1, -(SP)		; keep it; the unpack needs R1 free
+; Unpack the 8. pixel bytes into 8. words in TMPBUF, each byte doubled into both
+; halves of its word -- the screen cell is 16. pixels / 2 bytes wide, so every
+; row of the 8x8 cell is written twice across.
+	MOV	2(SP), R2		; -> TMPBUF (stack now has scraddr on top)
+	INC	(R4)			; skip the record's screen-address word
+	.REPT	4
+	MOV	(R5), R0		; R0 = <high byte><low byte>, two pixel rows
+	INC	(R4)
+	MOV	R0, R1			; low byte first
+	BIC	#177400, R1		; R1 = 0 : b(2k)
+	MOV	R1, -(SP)
+	SWAB	R1			; R1 = b(2k) : 0
+	BIS	(SP)+, R1		; R1 = b(2k) : b(2k)
+	MOV	R1, (R2)+
+	SWAB	R0			; bring the high byte down
+	MOV	R0, R1
+	BIC	#177400, R1		; R1 = 0 : b(2k+1)
+	MOV	R1, -(SP)
+	SWAB	R1
+	BIS	(SP)+, R1		; R1 = b(2k+1) : b(2k+1)
+	MOV	R1, (R2)+
+	.ENDR
+	MOV	(SP)+, R1		; screen address back
+; Convert and set colors
+	MOV	(R5), R0		; get attribute
+	MOV	R0, @#177016		; set INK color
+	ASR	R0
+	BIC	#^B1111111111100011, R0
+	ADD	PC, R0
+	ADD	#COLTBL-., R0
+	MOV	(R0)+, @#177020		; set PAPER color
+	MOV	(R0)+, @#177022
+	MOV	R1, (R4)		; set screen address
+; Copy temp buffer to screen
+	MOV	(SP), R2
+	MOV	#SCRLIN, R1		; screen line offset
+	.REPT	8.
+	MOV	(R2)+, (R3)
+	ADD	R1, (R4)
+	.ENDR
+; Mark the record as drawn
+	MOV	2(SP), (R4)
+	CLR	(R5)
+90$:	ADD	#6, 2(SP)		; next record (12. bytes = 6 words)
+91$:	DEC	#TLBUFS			; !!MUT-ARG!! counter here
+	BNE	10$			; continue loop
+	TST	(SP)+
+	TST	(SP)+			; empty stack
+	RETURN
+
+; Clear screen in PPU
+PCLSCR:
+	MOV	#177010, R4
+	MOV	#177012, R3
+	MOV	#177014, R5
+	MOV	#100000, (R4)
+	MOV	#100000, R0
+10$:	CLR	(R5)
+	CLR	(R3)
+	INC	(R4)
+	SOB	R0, 10$
+	RETURN
+
+;------------------------------------------------------------------------------
+; Splice the antler-energy and HUD-resume palette tags into the GAMESC-built
+; display list, in place -- no relocation, no list growth.
+;
+; The list (built by the PPU's own screen firmware from the GAMESC escape
+; string sent in START, before RUNPPU hands the PPU over to us) is packed
+; tight: each entry is either a plain 2-word [addressBits,tagB] or, when the
+; previous entry's tagB announces it, a 4-word [tag1,tag2,addressBits,tagB]
+; palette/params tag.  There is no spare room to insert a tag, so instead we
+; fold two adjacent plain entries into one 4-word tag occupying the same 8
+; bytes, and repoint the entry before it.
+;
+; Splice A -- display-list line 222 (the antler rows) becomes one palette tag
+; at ANTPAL (004100-004107); the preceding entry's tagB (at 004076) is
+; repointed to it with the size+palette flags (bits 1,2) set. Confirmed live
+; via the console debugger: poking a single nibble of 004102 (ANTPAL+2)
+; recolours the antlers and nothing else, so this is the right splice point.
+;
+; Splice B -- line 226 (HUD resume) becomes one palette tag at HUDPAL
+; (004200-004207); the preceding entry's tagB is at 004176.
+;
+; Both new palette tags start as a copy of the main screen palette at
+; 002470/002472, so nothing changes visually until something recolours
+; ANTPAL for the energy display.
+;
+; Each splice drops one entry from the 307-entry chain, but the tail of the
+; list (past ~line 305) is a static self-loop over blank lines -- it just
+; cycles a couple of times fewer before the frame ends, no visible effect.
+
+ANTPAL	= 004100		; the antler tag's [tag1,tag2] -- recolour these
+HUDPAL	= 004200		; the HUD-resume tag's [tag1,tag2]
+SRCPAL	= 002470		; source: the main screen palette, copied at init
+
+VSYINT:
+	RTI
+
+SNDADR:	.WORD	0
+
+; Start to play sound; R0 = sound number multiplied by 4
+PSOUND:	CALL	TIMRIN
+	ASR	R0			; divide by 2
+	ADD	PC, R0
+	ADD	#SNDTAB-., R0
+	ADD	(R0), R0
+	BEQ	99$
+	MOV	(R0)+, R1
+	BEQ	99$
+	MOV	R0, SNDADR
+	MOV	R1, @#177712		; load counter
+	TST	@#177714
+	TST	@#177714
+	BIC	#200, @#177716		; sound to LO
+	MOV	PC, R0
+	ADD	#SNINTH+2-., R0		; set sound interrupt to HI
+	MOV	R0, @#304
+	MOV	#^B01000111, @#177710	; allow int, start, timer
+99$:	JMP	PDONE			; return to PPU main loop
+
+; Update the antler energy colour: the CPU stages the target ANTPAL+2 word
+; in PPUDAT (CPU-side memory, so read through the 177010/177014 cross-
+; processor port, same as PMAIN's own command read) then sends command 3.
+; ANTPAL itself is PPU-local memory -- a plain MOV reaches it directly.
+PANTLERCMD:
+	MOV	#<PPUDAT/2>, @#177010	; point the port at the CPU's PPUDAT
+	MOV	@#177014, R0		; read the staged word through it
+	MOV	R0, @#<ANTPAL+2>
+	JMP	PDONE			; acknowledge + return to PPU main loop
+
+; sound timer interrupt (LO)
+SNINTL:	MOV	R0, -(SP)
+	BIC	#200, @#177716
+	MOV	PC, R0
+	ADD	#SNINTH+2-., R0
+	MOV	R0, @#304
+	BR	SNINTN
+; sound timer interrupt (HI)
+SNINTH:	MOV	R0, -(SP)
+	BIS	#200, @#177716
+	MOV	PC, R0
+	ADD	#SNINTL+2-., R0
+	MOV	R0, @#304
+;
+SNINTN:	MOV	(SP)+, R0
+	MOV	@SNDADR, @#177712	; update timer
+	BEQ	90$			; end of sound?
+	ADD	#2, SNDADR
+	TST	@#177714
+	TST	@#177714
+	RTI
+90$:	CLR	@#177710		; stop timer and ints
+	TST	@#177714
+	TST	@#177714
+	RTI
+
+; timer init (stop, clear counter)
+TIMRIN:
+	CLR	@#177710		; clear control, stop
+	CLR	@#177712		; clear buffer
+	TST	@#177714
+	TST	@#177714
+	RETURN
+
+SNDTAB:	.WORD	0			; stub for sound 0
+	.WORD	SND001-.		; 1
+;
+	.RADIX	10
+; Sound: placeholder
+SND001:	.WORD	30,30, 30,30, 20,20
+	.WORD	0
+	.RADIX	8
+
+; Color conversion table: PAPER color expansion, 3 bits -> two words
+COLTBL:	.WORD	^B0000000000000000, ^B0000000000000000
+	.WORD	^B0001000100010001, ^B0001000100010001
+	.WORD	^B0010001000100010, ^B0010001000100010
+	.WORD	^B0011001100110011, ^B0011001100110011
+	.WORD	^B0100010001000100, ^B0100010001000100
+	.WORD	^B0101010101010101, ^B0101010101010101
+	.WORD	^B0110011001100110, ^B0110011001100110
+	.WORD	^B0111011101110111, ^B0111011101110111
+
+TMPBUF:	.BLKW	8.			; Temp buffer for tile drawing
+BKP054:	.WORD	0			; Saved 177054
+BKP:	.BLKW	400			; 0-1000 addrs backup
+
+PPEND:
+; End of PPU code block
+;==============================================================================

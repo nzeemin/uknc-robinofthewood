@@ -22,6 +22,8 @@ if errorlevel 1 goto :Failed
 findstr /RC:"^[ABDEILMNOPQRTUZ\*] " ROBIN1.lst
 if %errorlevel%==0 goto :Failed
 echo ROBIN1 COMPILED SUCCESSFULLY
+for /f "tokens=3" %%a in ('findstr /C:"PPU block size" ROBIN1.lst') do echo PPU block size: %%a. bytes
+for /f "tokens=3" %%a in ('findstr /C:"PPU block free" ROBIN1.lst') do echo PPU block free: %%a. bytes
 
 tools\pclink11.exe /VERBOSITY:1 ROBIN1.obj /MAP /EXECUTE:ROBIN.SAV
 if errorlevel 1 (

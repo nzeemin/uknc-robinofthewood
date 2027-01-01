@@ -12,15 +12,18 @@ Work in Progress.
 
 ### Code Structure
 
- - `ROBIN1.MAC`: system-specific code, PPU code etc.
- - `ROBINCOR.MAC`: game logic (also holds the world map and room-index tables)
+ - `ROBIN1.MAC`: system-specific code: startup, RT-11 exit, channel 2, palette, shadow buffers and stack; the only file assembled, includes all the others
+ - `ROBINPP.MAC`: PPU code block (uploaded to the PPU at startup, overlaid on the `SHADOWPIX` area)
+ - `ROBINCOR.MAC`: game logic (code only)
+ - `ROBINVAR.MAC`: all variables and non-constant arrays (world map, object tables, guard/boar state, etc.)
+ - `ROBINDAT.MAC`: misc read-only data tables (animation frame lists, scenery lists, bit-reverse table)
  - `ROBINFNT.MAC`: font glyphs (the HUD/message font)
  - `ROBINGFN.MAC`: wide-class sprite glyph font
  - `ROBININD.MAC`: HUD icons, message icons, ornaments and screen messages
  - `ROBINRBL.MAC`: room blocks
  - `ROBINRMX.MAC`: additional room elements
  - `ROBINRTP.MAC`: room type descriptors
- - `ROBINSPR.MAC`: sprite frame data and animation frame lists
+ - `ROBINSPR.MAC`: sprite frame data, frame pointer tables and the cell-colour ramp
  - `VERSIO.MAC`: build version string
 
 
