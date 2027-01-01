@@ -31,6 +31,12 @@ BLKCOL:	.WORD	0		; column group, 4 character cells each
 BLKHDR:	.WORD	0		; the block's header byte
 
 ;------------------------------------------------------------------------------
+; Menu-only keys (written by PPU KEYINT through the 177010/177014 CPU-memory
+; port, kept separate from the gameplay bits in PPUKEY)
+
+PPUMENU:	.WORD	0		; menu key bits: PMKEYX, PMKEYP
+
+;------------------------------------------------------------------------------
 ; Collectibles and weapons
 
 QUIVFLAG:	.WORD	0

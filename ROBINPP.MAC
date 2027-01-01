@@ -120,8 +120,13 @@ KEYINT:	MOV	@#177010, -(SP)
 	BIS	#PKEYFR, @#177014
 	BR	90$
 15$:	CMP	R0, #4			; C_KEY_STOP
-	BNE	90$
+	BNE	16$
 	BIS	#PKEYST, @#177014
+	BR	90$
+16$:	CMP	R0, #115		; C_KEY_X (menu exit)
+	BNE	90$
+	MOV	#<PPUMENU/2>, @#177010
+	BIS	#PMKEYX, @#177014
 	BR	90$
 ; key released
 50$:	BIC	#^B1111111111110000, R0
@@ -138,8 +143,17 @@ KEYINT:	MOV	@#177010, -(SP)
 	BIC	#<PKEYUP+PKEYDN>, @#177014
 	BR	90$
 53$:	CMP	R0, #^B0101		; shift
-	BNE	90$
+	BNE	54$
 	BIC	#PKEYFR, @#177014
+	BR	90$
+54$:	CMP	R0, #^B1101		; X (0115 low nibble 015)
+	BNE	55$
+	MOV	#<PPUMENU/2>, @#177010
+	BIC	#PMKEYX, @#177014
+	BR	90$
+55$:	CMP	R0, #^B0100		; stop (0004 low nibble 004)
+	BNE	90$
+	BIC	#PKEYST, @#177014
 ; exit interrupt
 90$:	MOV	(SP)+, R0
 	MOV	(SP)+, @#177010

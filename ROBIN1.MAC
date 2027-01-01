@@ -62,6 +62,10 @@ PKEYUP =: 010	; UP
 PKEYFR =: 020	; FIRE key
 PKEYST =: 200	; STOP key
 
+; PPUMENU bits (menu-only keys, separate from gameplay PPUKEY)
+PMKEYX =: 001	; X key (menu exit)
+PMKEYP =: 002	; P key (reserved for palette toggle)
+
 PPUCOM = 1000 - 2	; PPU/CPU command and acknowledge
 PPUADR = 1000 - 4	; allocated PPU address
 PPUDAT = 1000 - 6
@@ -227,6 +231,7 @@ RUNPPU:
 	MOV	#177777, PPUCOM
 	CLR	PPUDAT
 	CLR	PPUKEY
+	CLR	PPUMENU
 ;
 	CALL	PPSEN			; allocate (!) no testing for success
 	MOV	PPAPP, PPUADR		; copy allocated PPU addr for later use

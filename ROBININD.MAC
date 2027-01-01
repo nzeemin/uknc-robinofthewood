@@ -303,6 +303,13 @@ MCONTROLS:
 	.BYTE	000
 	.BYTE	105,000,		; attributes
 
+; "X - EXIT" -- port-only addition, no ZX equivalent; shown above start line.
+MEXIT:
+	.BYTE	28., 120.		; column 7, pixel row 120 (char row 15)
+	.ASCII	/X - EXIT/
+	.BYTE	000
+	.BYTE	000			; empty attribute stream (same fallback)
+
 ; "PRESS FIRE KEY" -- port-only addition, no ZX equivalent.
 MPRESSKEY:
 	.BYTE	30., 140.		; column, row

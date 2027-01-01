@@ -32,9 +32,8 @@ DBGPICKGATE = 0
 
 ; !!DEBUG!! 1 = force the "exit door open" quest state for testing: starts
 ; a new game with ARROWCOUNT = 3., the ZX $C462 open-gate condition for
-; $79/$BB (and hides the $4E closed-door hint in $65/$6E once that overlay
-; is ported).  It does not change ZX victory logic: stepping into room $69
-; is always the victory trigger.
+; the victory-door room $79.  It does not change ZX victory logic: stepping
+; into room $69 is always the victory trigger.
 DBGDOOROPEN = 0
 
 ; Top row number for the HUD block under the game screen and antlers
@@ -521,7 +520,8 @@ RECOLORCASTLE:
 
 ;------------------------------------------------------------------------------
 ; Exit-door hint overlay -- partial port of ZX $C462 for the exit-door room
-; $79 only (the $BB key gate and forest doors $65/$6E are left for later).
+; $79 only (the $BB gate/key and forest doors $65/$6E belong to other plan
+; items).
 ;
 ; In room $79, once ARROWCOUNT (ZX $D5A1) reaches 3. (all 3 magic arrows
 ; bought, or forced by DBGDOOROPEN=1), ZX draws the open/missing gate icon
@@ -2625,13 +2625,22 @@ DBGROOMDRAW:
 ;------------------------------------------------------------------------------
 ; Stub title/menu screen, called from START in ROBIN1.MAC (after RUNPPU/
 ; CPUVSY, which START starts directly).  No real menu/options yet, just
-; "PRESS FIRE KEY" (ROBININD.MAC, port-only, no ZX equivalent) on an
-; otherwise blank screen, then block on FIRE -- a stand-in for "any key"
-; since PPUKEY only tracks the game's own key bits.
+; "ROBIN OF THE WOOD", controls, "X - EXIT" and "PRESS FIRE TO START"
+; (ROBININD.MAC, port-only, no ZX equivalent) on an otherwise blank screen.
+; FIRE starts a game; X exits to RT-11 (menu-only key via PPUMENU).
+
+; Shared shutdown: stop the CPU vsync counter / PPU renderer, return to RT-11.
+; Used by MAINMENU on X.  Never returns.
+SHUTDOWN:
+	CALL	CPUVSYD			; stop the frame counter, remask
+	CALL	STOPPU
+	JMP	FINISH
 
 MAINMENU:
 	PPUCMW	#1			; clear the real screen via PPU command
-5$:	MOV	@#PPUKEY, R0		; wait for all control keys to unpress
+5$:	MOV	@#PPUKEY, R0		; wait for all gameplay keys to unpress
+	BNE	5$
+	MOV	@#PPUMENU, R0		; and all menu-only keys too
 	BNE	5$
 ;
 	MOV	#LB587, R0		; left ornament
@@ -2642,10 +2651,15 @@ MAINMENU:
 	CALL	PRINTSTR		; print "ROBIN OF THE WOOD"
 	MOV	#MCONTROLS, R0
 	CALL	PRINTSTR		; print "CONTROLS:"
-	MOV	#MPRESSKEY, R0		; "PRESS FIRE KEY"
+	MOV	#MEXIT, R0		; "X - EXIT"
+	CALL	PRINTSTR
+	MOV	#MPRESSKEY, R0		; "PRESS FIRE TO START"
 	CALL	PRINTSTR
 	CALL	DRAWALL
-8$:	MOV	@#PPUKEY, R0
+8$:	MOV	@#PPUMENU, R0
+	BIT	#PMKEYX, R0
+	BNE	SHUTDOWN		; X => exit to RT-11
+	MOV	@#PPUKEY, R0
 	BIT	#PKEYFR, R0
 	BEQ	8$
 ;
@@ -2759,9 +2773,9 @@ GAMELOOP:
 	BEQ	10$
 	BR	GAMELOOP
 ;
-50$:	CALL	CPUVSYD			; stop the frame counter, remask
-	CALL	STOPPU
-	JMP	FINISH
+50$:	CLR	ROBACT			; ZX $CD89: clear action/stagger
+	CLR	SWINGCNT		; (port of ZX $CC7B/$CC7A = 0)
+	JMP	MAINMENU		; STOP => back to main menu
 
 ;------------------------------------------------------------------------------
 ; Service one animation record -- the port of the ZX $C8F7.
