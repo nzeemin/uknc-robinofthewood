@@ -46,8 +46,8 @@ LIVES:		.WORD	0		; capped at 9., matching ZX's $D5A4
 
 SWORDFLAG:	.WORD	0		; ZX $D59D
 BOWFLAG:	.WORD	0		; ZX $D59E
-; Magic arrows bought, 0-3 -- ZX $D5A1.  Also the trigger for a forest gate
-; elsewhere ($C462's hint message, not yet ported) once it reaches 3
+; Magic arrows bought, 0-3 -- ZX $D5A1.  DOORHINT ($C462) tests ==3 for the
+; $79 winner-door hint and for its $4D branch ($BB gate, hides $65/$6E $4E)
 ARROWCOUNT:	.WORD	0
 ENTPAID:	.WORD	0		; ZX $DFE6, cleared on room entry (ENTERROOM)
 ENTBOWCD:	.WORD	0		; ZX $D5A0 -- currently inert, no consumer yet

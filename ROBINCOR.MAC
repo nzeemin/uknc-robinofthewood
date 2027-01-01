@@ -36,6 +36,10 @@ DBGPICKGATE = 0
 ; into room $69 is always the victory trigger.
 DBGDOOROPEN = 0
 
+; !!DEBUG!! 1 = force the key flag KEYFLAG (ZX $D59F) on new game, for
+; testing the $BB/$6E key branch of DOORHINT ($C462/$C4B6).
+DBGKEY = 0
+
 ; Top row number for the HUD block under the game screen and antlers
 HUDROW0 = 21.
 
@@ -519,38 +523,108 @@ RECOLORCASTLE:
 90$:	RETURN
 
 ;------------------------------------------------------------------------------
-; Exit-door hint overlay -- partial port of ZX $C462 for the exit-door room
-; $79 only (the $BB gate/key and forest doors $65/$6E belong to other plan
-; items).
+; Door/gate hint overlay -- port of ZX $C462 for the four landmark rooms
+; $65, $6E, $79 and $BB.
 ;
-; In room $79, once ARROWCOUNT (ZX $D5A1) reaches 3. (all 3 magic arrows
-; bought, or forced by DBGDOOROPEN=1), ZX draws the open/missing gate icon
-; $4D (message LB5F9) over the gate.  Like ZX $D631's shadow path this
-; overwrites shadow pixels AND writes the icon's attributes into SHADOWATR
-; (not just DIRTYCELLS), so the overlay recolours the existing gate cells;
-; the gate stays solid because those attrs are non-zero.
+; ZX branch structure (rows 16-19 rejected first; CURROOM >= ^X100 here):
+;   if KEYFLAG ($D59F) != 0 or ARROWCOUNT ($D5A1) == 3 -> group $4D:
+;       $79: open-gate icon $4D only when ARROWCOUNT == 3
+;       $BB: open-gate icon $4D
+;       $6E: C4B6 equivalent (clear key flag/reseed/print key)
+;   else -> group $4E:
+;       $65 / $6E: closed-door icon $4E at their positions
+;
+; Icons are printed like ZX $D631's shadow path: overwrite shadow pixels AND
+; write the icon's attributes into SHADOWATR (not just DIRTYCELLS), so the
+; overlay recolours the existing cells; the cells stay solid because those
+; attrs are non-zero.
 ;
 ; LB5F9's attribute stream has a sixth $44 row beyond its five glyph rows
 ; (it borrows LB630's leading $00 as terminator); the glyph-lockstep printer
-; never reaches it, so the four cells one row below the icon are filled here.
+; never reaches it, so the four cells one row below the icon are filled here
+; for both $79 and $BB.  LB630 ($4E) is self-contained (5x4 glyphs/attrs,
+; proper terminator), so it needs no extra row.
 ;
 ; Called on room entry after RECOLORCASTLE ($C40E), before MARKALLDIRTY.
 ; Utilizes R0-R5.
 
 DOORHINT:
+	CMP	CURROOM, #^X100		; ZX $C549 != 0: rows 16-19 have no hints
+	BHIS	99$
+	TST	KEYFLAG			; ZX $D59F != 0 -> group $4D
+	BNE	DOORHINT4D
+	CMP	ARROWCOUNT, #3.		; ZX $D5A1 == 3 -> group $4D
+	BEQ	DOORHINT4D
+;
+; --- group $4E: closed door icon (rooms $65/$6E) ---
+;
+	CMP	CURROOM, #^X065
+	BNE	10$
+	MOV	#LB630+1, R0		; skip ZX leading $00 pad byte
+	MOV	#20., R1		; ZX $4850: D=$48/4 = 18 + $EB02 bias 2
+	MOV	#10., R2		; E=$50/8 = char row 10
+	CALL	PRINTZONE
+	RETURN
+10$:	CMP	CURROOM, #^X06E
+	BNE	99$
+	MOV	#LB630+1, R0
+	MOV	#11., R1		; ZX $2458: D=$24/4 = 9 + bias 2
+	MOV	#11., R2		; E=$58/8 = char row 11
+	CALL	PRINTZONE
+	RETURN
+99$:	RETURN
+
+; --- group $4D: open/missing gate icon ($79/$BB) or $6E key reset ---
+DOORHINT4D:
+	CMP	ARROWCOUNT, #3.		; room $79 only matters at stage 3
+	BNE	10$			; skip the $79 check, go to $BB
 	CMP	CURROOM, #^X079
-	BNE	90$
-	CMP	ARROWCOUNT, #3.
-	BNE	90$
+	BNE	10$
 	MOV	#LB5F9+1, R0		; skip ZX leading $00 pad byte
-	MOV	#22., R1		; ZX $5010: D=$50/4 = 20 + $EB02 bias 2
+	MOV	#22., R1		; ZX $5010: D=$50/4 = 20 + bias 2
 	MOV	#2, R2			; E=$10/8 = char row 2
 	CALL	PRINTZONE
 	MOV	#SHADOWATR+<7.*32.>+22., R1
 	MOV	#4., R2
-10$:	MOVB	#104, (R1)+		; $44: bright green ink on black paper
-	SOB	R2, 10$
-90$:	RETURN
+15$:	MOVB	#104, (R1)+		; $44: bright green ink on black paper
+	SOB	R2, 15$
+	RETURN
+10$:	CMP	CURROOM, #^X0BB
+	BNE	20$
+	MOV	#LB5F9+1, R0
+	MOV	#6., R1			; ZX $1010: D=$10/4 = 4 + bias 2
+	MOV	#2, R2			; E=$10/8 = char row 2
+	CALL	PRINTZONE
+	MOV	#SHADOWATR+<7.*32.>+6., R1
+	MOV	#4., R2
+16$:	MOVB	#104, (R1)+
+	SOB	R2, 16$
+	RETURN
+20$:	CMP	CURROOM, #^X06E
+	BNE	99$
+	CALL	DOORKEYRESET		; ZX $C4B6
+99$:	RETURN
+
+;------------------------------------------------------------------------------
+; Key-flag reset / re-seed / key icon -- port of ZX $C4B6.
+;
+; If KEYFLAG (ZX $D59F) is set: clears it, re-seeds the two key markers via
+; $D454 (rooms $3D and $BB, type $06), and prints the key icon $B52D to the
+; HUD ($D619 mode $60, position $20,$A0 -> col 8, ZX row 20).
+;
+; TODO(item 24): $D454's position-log ($D543) entries do not exist yet in this
+; port, so re-seeding the key markers is deferred with the trigger/log
+; pipeline; only the flag clear and icon print are done here.  Utilizes R0-R2.
+
+DOORKEYRESET:
+	TST	KEYFLAG
+	BEQ	99$
+	CLR	KEYFLAG
+	MOV	#LB52E+1, R0		; glyphs $97/$98 (skip leading $A0 pad byte)
+	MOV	#8., R1			; ZX $B52D header $20,$A0: col 8
+	MOV	#HUDROW0, R2		; port HUD row, same spot as KEYPICKUP
+	JMP	PRINTAT
+99$:	RETURN
 
 ;------------------------------------------------------------------------------
 ; Clear the shadow screen -- the port of the ZX routine at $D03F.
@@ -593,7 +667,7 @@ ENTERROOM:
 	CALL	DRAWSCENARIO		; $C15E
 	;TODO: $C444 -- room $BB special recolour
 	CALL	RECOLORCASTLE		; $C40E
-	CALL	DOORHINT		; $C462 subset: exit-door hint in $79
+	CALL	DOORHINT		; $C462 door/gate hint overlays
 	;TODO: $C276 -- build the room's guards / boars
 	CALL	MARKALLDIRTY
 	CALL	OBJSHOW			; $D5A7's icon half -- this room's pickup, if
@@ -2690,6 +2764,9 @@ GAMEMAIN:
 	SOB	R0, 5$
 	CLR	QUIVFLAG
 	CLR	KEYFLAG
+  .IF NE DBGKEY
+	MOV	#1, KEYFLAG		; !!DEBUG!! key picked up (ZX $D59F)
+  .ENDC
 	CLR	LIVES
 	CLR	SWORDFLAG
 	CLR	BOWFLAG

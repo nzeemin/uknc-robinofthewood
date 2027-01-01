@@ -296,8 +296,8 @@ MTITLE:	.BYTE	20., 0			; column, row
 	.BYTE	104,000
 
 MCONTROLS:
-	.BYTE	20., 50.		; column, row
-	.ASCII	/CONTROLS:/<001><001>
+	.BYTE	20., 40.		; column, row
+	.ASCII	/IN-GAME CONTROLS:/<001><001>
 	.ASCII	/  ARROW KEYS/<001><001>
 	.ASCII	/  SHIFT: FIRE/
 	.BYTE	000
@@ -305,22 +305,22 @@ MCONTROLS:
 
 ; "P - PALETTE" -- port-only addition, no ZX equivalent; above "X - EXIT".
 MPALETTE:
-	.BYTE	28., 112.		; column 7, pixel row 112 (char row 14)
-	.ASCII	/P - PALETTE/
+	.BYTE	20., 120.		; column, row
+	.ASCII	/P  PALETTE/
 	.BYTE	000
 	.BYTE	000			; empty attribute stream (same fallback)
 
 ; "X - EXIT" -- port-only addition, no ZX equivalent; shown above start line.
 MEXIT:
-	.BYTE	28., 120.		; column 7, pixel row 120 (char row 15)
-	.ASCII	/X - EXIT/
+	.BYTE	20., 140.		; column, row
+	.ASCII	/X  EXIT/
 	.BYTE	000
 	.BYTE	000			; empty attribute stream (same fallback)
 
 ; "PRESS FIRE KEY" -- port-only addition, no ZX equivalent.
 MPRESSKEY:
-	.BYTE	30., 140.		; column, row
-	.ASCII	/PRESS FIRE TO START/
+	.BYTE	20., 104.		; column, row
+	.ASCII	/FIRE TO START GAME/
 	.BYTE	000
 	.BYTE	000			; empty attribute stream
 	.EVEN
